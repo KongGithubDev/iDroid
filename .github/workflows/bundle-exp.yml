@@ -7,8 +7,17 @@ on:
     branches: ['exp/**']
   workflow_dispatch:
 jobs:
+  probe:
+    # Whether any hosted runner starts for this repository.
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo runner up
   bundle:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +36,6 @@ jobs:
         run: tar -cf bundle.tar -C build/gpu/bundle reims-graphics.bundle
       - uses: actions/upload-artifact@v4
         with:
-          name: bundle
+          name: bundle-${{ matrix.os }}
           path: bundle.tar
           retention-days: 7
