@@ -70,10 +70,10 @@ index b082a777beefc01af2771dda6e4cab9af9b69ce5..8014863a68b208f6da606b5eabbbd643
      }
      Ok(Module {
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 0fa0ca53867fc0c32ee4db26571bea80d1ce466a..7f960a3564a7b33fe46b0ff377e5de53209ac4b2 100644
+index a814d2e154c2bd10072deb9acd6bc21ce7c33396..5b271db45630d300e94ebe7b5dfdc17a923c87ef 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -4263,6 +4263,10 @@ impl RenderCommandEncoder {
+@@ -4306,6 +4306,10 @@ impl RenderCommandEncoder {
          }
          self.wrote |= writes_memory;
          (self.drew, self.pass_drew) = (true, true);
@@ -81,6 +81,6 @@ index 0fa0ca53867fc0c32ee4db26571bea80d1ce466a..7f960a3564a7b33fe46b0ff377e5de53
 +            use ash::vk::Handle as _;
 +            trace.pipeline(pipeline.as_raw());
 +        }
-         let (bind, first) = building.bind_graphics(pipeline);
+         let (bind, first) = building.bind_graphics(&self.core, pipeline);
          // Set 2 before the first draw of the command buffer whose pipeline reads it.
          if planes {
