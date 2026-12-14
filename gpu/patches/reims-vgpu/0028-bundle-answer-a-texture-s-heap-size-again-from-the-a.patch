@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
+Date: Mon, 14 Dec 2026 19:30:17 +0700
+Subject: [PATCH] bundle: answer a texture's heap size again from the answers
+ kept
+
+Core Animation asks heapTextureSizeAndAlignWithDescriptor: for its
+transient textures frame after frame while layers change size. Each
+ask is a round trip to the host that blocks the render server's
+thread: during Home Screen page swipes on a Mali-G610 phone it was
+6-22 asks a second, 13-120 ms of blocking a second. The host's
+answer depends on the descriptor alone, so keep the answers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
+---
+ guest/bundle/src/RgfxHeap.mm | 29 ++++++++++++++++++++++++++---
+ 1 file changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxHeap.mm b/guest/bundle/src/RgfxHeap.mm
+index de63b109249b79ea7d35aa2ca4d910ac3df636f4..3dab630e849b24bf23ca70b1ca957a8607f4335a 100644
+--- a/guest/bundle/src/RgfxHeap.mm
++++ b/guest/bundle/src/RgfxHeap.mm
+@@ -17,6 +17,9 @@
+ #include <dlfcn.h>
+ #include <memory>
+ #include <mutex>
++#include <string>
++#include <unordered_map>
++#include <utility>
+ 
+ #include "RgfxHeapRanges.hpp"
+ #include "RgfxHeapSizes.hpp"
+@@ -35,9 +38,29 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
+ 		return {0, 0};
+ 	}
+ 	uint64_t size = 0, align = 0;
+-	if (serializer != nullptr &&
+-	    serializer->heapTextureSizeAndAlign(rgfxTextureDescriptorFromMTL(descriptor), &size,
+-	                                        &align)) {
++	// The host's answer depends on the descriptor alone, its device fixed for the process: a
++	// descriptor asked before is answered from the answers kept, without the round trip, which
++	// blocks the caller (Core Animation asks for each of its transient textures, frame after
++	// frame, as layers change size in an animation). Kept per serializer, as each names a host
++	// device; dropped all at once past kHeapSizeAnswersKept.
++	const RgfxTextureDescriptor wire = rgfxTextureDescriptorFromMTL(descriptor);
++	static std::mutex answersLock;
++	static auto *answers = new std::unordered_map<std::string, std::pair<uint64_t, uint64_t>>();
++	constexpr size_t kHeapSizeAnswersKept = 4096;
++	std::string key(reinterpret_cast<const char *>(&serializer), sizeof serializer);
++	key.append(reinterpret_cast<const char *>(&wire), sizeof wire);
++	{
++		std::lock_guard<std::mutex> hold(answersLock);
++		auto found = answers->find(key);
++		if (found != answers->end())
++			return {static_cast<NSUInteger>(found->second.first),
++			        static_cast<NSUInteger>(found->second.second)};
++	}
++	if (serializer != nullptr && serializer->heapTextureSizeAndAlign(wire, &size, &align)) {
++		std::lock_guard<std::mutex> hold(answersLock);
++		if (answers->size() >= kHeapSizeAnswersKept)
++			answers->clear();
++		answers->emplace(std::move(key), std::make_pair(size, align));
+ 		return {static_cast<NSUInteger>(size), static_cast<NSUInteger>(align)};
+ 	}
+ 	RgfxLogUnsupported(cls, cmd, "the host's heap texture size (no answer came back): a bound "
