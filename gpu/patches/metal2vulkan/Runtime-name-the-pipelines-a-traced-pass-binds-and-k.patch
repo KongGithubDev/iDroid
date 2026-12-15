@@ -43,7 +43,7 @@ index 1c46ca3b25a1af7f3a2da5fe27b163d00d5fe13f..910c464a711a57405a1ba89298b62e13
          if self.open {
              self.spans.last_mut().unwrap().interrupts += 1;
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 48650eec37406b35abc8d4645e15ea233974379f..20c21505ab7540f86e862980e13157073c610690 100644
+index 9f4fbd39763f5d268fc830e3beb7374bd918cd4f..19d76fd3b39afb3d0ec5189c3e7d98acc14618ff 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
 @@ -3195,6 +3195,10 @@ impl RenderCompiled {

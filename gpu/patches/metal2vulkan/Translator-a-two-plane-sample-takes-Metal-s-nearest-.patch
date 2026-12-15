@@ -25,23 +25,9 @@ Upstream-Status: Pending
 Signed-off-by: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- crates/metal2vulkan/src/cache/mod.rs          |  2 +-
  .../metal2vulkan/src/lower/texture/planes.rs  | 20 ++++++++++++++++++-
- 2 files changed, 20 insertions(+), 2 deletions(-)
+ 1 file changed, 19 insertions(+), 1 deletion(-)
 
-diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 84efabab015daad814a5a80cf20a427c2b61b9dd..0ae222b522a99749fb37abd945470c7daca1e69e 100644
---- a/crates/metal2vulkan/src/cache/mod.rs
-+++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -60,7 +60,7 @@ mod tests;
- /// unchanged version, and its bless records the version. Independent of the crate's version and of
- /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
- /// history.
--pub const SEMANTICS_VERSION: u32 = 2468;
-+pub const SEMANTICS_VERSION: u32 = 2469;
- 
- /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
- /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
 index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..458e8a86a7db746926c061491aa61e5af0a86f16 100644
 --- a/crates/metal2vulkan/src/lower/texture/planes.rs

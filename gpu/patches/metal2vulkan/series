@@ -42,6 +42,7 @@ Runtime-cache-Vulkan-format-features-per-device.patch
 Without-raster-order-restart-before-a-split-fetch-dr.patch
 Wait-for-GPU-submissions-via-SYNC_FD-eventfd-on-Linu.patch
 Runtime-expose-writable-vertex-fragment-buffer-slot-.patch
+Allow-unordered-in-place-shader-blends-on-RGB10A8_2P.patch
 Runtime-name-the-pipelines-a-traced-pass-binds-and-k.patch
 Translator-a-two-plane-sample-takes-Metal-s-nearest-.patch
 Translator-a-slot-s-extended-range-decode-runs-only-.patch
