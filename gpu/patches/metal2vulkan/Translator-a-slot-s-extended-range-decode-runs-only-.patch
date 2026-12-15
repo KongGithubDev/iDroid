@@ -1,294 +1,45 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
 Date: Mon, 14 Dec 2026 08:55:23 +0700
-Subject: [PATCH] Translator: a slot's extended-range decode and pixel scaling
- run only where its word asks
+Subject: [PATCH] Translator: a slot's extended-range decode runs only where
+ its word names such a format
 
 At a texture slot, every float sample, fetch, gather and read computed
 the extended-range (XR) decode of its texel and selected it by whether
-the slot's word names an XR format; through a sampler slot, every
-sample computed the pixel-coordinate scaling (a size query, a convert
-and a divide of the coordinate and any gradients) and selected it by
-whether the sampler's word states pixel coordinates. Both words are
-push constants, so each test holds alike for the whole draw: each
-computation now runs in a branch on its test, and the sample itself
-stays after the merge, its implicit derivatives in uniform control
-flow. Heap handles, whose tests can differ between pixels, keep the
-straight-line form. Results are unchanged.
+the slot's word names an XR format. The word is a push constant, so
+the test holds alike for the whole draw: the decode's arithmetic now
+runs in a branch on it, and the sample itself stays before the branch,
+its implicit derivatives in uniform control flow. Heap handles, whose
+tests can differ between pixels, keep the straight-line form. Results
+are unchanged.
 
-Measured on a Mali-G610 MC6 (driver r54p1) with the change before it,
-scrolling the App Library: arithmetic instructions per fragment warp
-27.5 -> 26.3, SFU 3.3 -> 3.1, load/store reads 13.3 -> 11.5.
+The pixel-coordinate scaling this patch also gated before the series
+moved is left to upstream's own rework of that path.
 
-SEMANTICS_VERSION 2436 -> 2437: module words change.
+SEMANTICS_VERSION 2469 -> 2470: module words change.
 
 Upstream-Status: Pending
 Signed-off-by: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
- crates/metal2vulkan/src/lower/sampler/emit.rs | 199 ++++++++++++++++--
- crates/metal2vulkan/src/lower/sampler/mod.rs  |   8 +
- .../src/lower/texture/extended_unorm.rs       | 160 ++++++++++++--
- 4 files changed, 333 insertions(+), 36 deletions(-)
+ .../src/lower/texture/extended_unorm.rs       | 160 +++++++++++++++---
+ .../metal2vulkan/src/tests/engine_sampler.rs  |   7 +-
+ 3 files changed, 147 insertions(+), 22 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 5dc6062fb52282b3385d6a45d54ae0652eae86d7..a504fe69d49e3200fcdc370b31aa57a17ce601b3 100644
+index 0ae222b522a99749fb37abd945470c7daca1e69e..2be8a45567a5e1412612382b55e3b5dfc2c287e2 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2436;
-+pub const SEMANTICS_VERSION: u32 = 2437;
+-pub const SEMANTICS_VERSION: u32 = 2469;
++pub const SEMANTICS_VERSION: u32 = 2470;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-diff --git a/crates/metal2vulkan/src/lower/sampler/emit.rs b/crates/metal2vulkan/src/lower/sampler/emit.rs
-index 9e539aab67cd02f6f5ee1e567562b5bcaa4a54d1..e6bf4a8c9c2a88b6657a6ce0811b5ec2944005e7 100644
---- a/crates/metal2vulkan/src/lower/sampler/emit.rs
-+++ b/crates/metal2vulkan/src/lower/sampler/emit.rs
-@@ -932,23 +932,21 @@ fn sampled_value_live(
-         return with_word(cx, fb, &s.result, x, None);
-     }
-     let (mut coord, mut grad) = plane_and_gradients(cx, fb, s, grads)?;
-+    let mut si = si;
-     // Pixel coordinates: the plane coordinate (or its texel's centre) and any gradient over the
--    // level-0 size, always or behind the runtime sampler's word.
--    if let Some(spec) = pixel_coordinates(cx, fb, s)? {
--        let img = fb.image(si)?;
--        let zero = fb.u32_const(0)?;
--        let zero = fb.module().const_value(zero)?;
--        let size = fb.query(ImageQuery::SizeLod(zero), img)?;
--        let size_lanes = image.plane + u8::from(image.arrayed);
--        let position = centre(cx, fb, s, image)?;
--        (coord, grad) = scaled(
--            fb,
--            s.lanes,
--            (size, size_lanes),
--            spec,
--            position,
--            (coord, grad),
--        )?;
-+    // level-0 size, always, behind a runtime sampler slot's word in a branch
-+    // ([`pixel_branched`]), or selected by an argument buffer's sampler's word.
-+    match (pixel_coordinates(cx, fb, s)?, s.pixel) {
-+        (None, _) => {}
-+        (Some(Some(spec)), Pixel::Spec(_)) => {
-+            (coord, grad) = pixel_branched(cx, fb, s, (parts.img, image), spec, (coord, grad))?;
-+            // A sampled image is consumed in the block that makes it: the merge's own.
-+            si = fb.sampled_image(parts.img, parts.sampler)?;
-+        }
-+        (Some(spec), _) => {
-+            let img = fb.image(si)?;
-+            (coord, grad) = pixel_scaled(cx, fb, s, (img, image), spec, (coord, grad))?;
-+        }
-     }
-     // The plane coordinate as the sample reads it (pixel coordinates scaled), whose derivatives a
-     // bias past the device's limit scales.
-@@ -1047,6 +1045,86 @@ fn sampled_value_live(
-     texel_value(cx, fb, s, image, texel)
- }
- 
-+/// A plane coordinate and its explicit gradients, if any.
-+type Placed = (SValue, Option<(SValue, SValue)>);
-+
-+/// The values of `placed` in order: the coordinate, then each gradient.
-+fn placed_parts((coord, grad): Placed) -> Vec<SValue> {
-+    match grad {
-+        Some((dx, dy)) => vec![coord, dx, dy],
-+        None => vec![coord],
-+    }
-+}
-+
-+/// Pixel coordinates `at` of sampling `s` of `image` through its image `img` (an `OpImage` or a
-+/// loaded image): the coordinate (or its texel's centre, [`centre`]) and any gradient over the
-+/// level-0 size, which the image's size query gives, always where `spec` is `None`, else selected
-+/// where it holds ([`scaled`]).
-+fn pixel_scaled(
-+    cx: &mut EmitCx<'_>,
-+    fb: &mut FunctionBuilder<'_>,
-+    s: &Sampling,
-+    (img, image): (SValue, CombinedImage),
-+    spec: Option<SValue>,
-+    at: Placed,
-+) -> BResult<Placed> {
-+    let zero = fb.u32_const(0)?;
-+    let zero = fb.module().const_value(zero)?;
-+    let size = fb.query(ImageQuery::SizeLod(zero), img)?;
-+    let size_lanes = image.plane + u8::from(image.arrayed);
-+    let position = centre(cx, fb, s, image)?;
-+    scaled(fb, s.lanes, (size, size_lanes), spec, position, at)
-+}
-+
-+/// Pixel coordinates `at` of sampling `s` through a runtime sampler slot whose word states pixel
-+/// coordinates where `spec` holds: [`pixel_scaled`] in a branch taken where it does, `at` as it is
-+/// elsewhere, merged. The word is a push field, uniform over the call, so the branch never
-+/// diverges and the sample after the merge stays in uniform control flow, its implicit
-+/// derivatives taken of the merged coordinate as of the selected one; the branch holds the size
-+/// query, the conversion, the quotient and a nearest pixel sampler's texel centre, which a
-+/// normalized sampler, nearly every sampler a program binds, skips. Where `spec` holds the
-+/// selection [`scaled`] would make hands back the scaled values, so the branch scales without it;
-+/// elsewhere it would hand back `at`. `img` is the loaded image, not an `OpImage` of the sampled
-+/// image, which is consumed in the block that makes it; the caller makes its sampled image again
-+/// in the merge.
-+fn pixel_branched(
-+    cx: &mut EmitCx<'_>,
-+    fb: &mut FunctionBuilder<'_>,
-+    s: &Sampling,
-+    (img, image): (SValue, CombinedImage),
-+    spec: SValue,
-+    at: Placed,
-+) -> BResult<Placed> {
-+    let scale = move |fb: &mut FunctionBuilder<'_>, cx: &mut EmitCx<'_>| {
-+        pixel_scaled(cx, fb, s, (img, image), None, at)
-+    };
-+    match placed_where(fb, cx, spec, at, scale)? {
-+        Some(placed) => Ok(placed),
-+        None => Err(cx.fail("pixel coordinates without their merged values")),
-+    }
-+}
-+
-+/// `scale`'s placed values in a branch taken where `spec` holds, `at` as it is elsewhere, merged
-+/// by a phi each; `None` where the merge does not hold `at`'s shape.
-+fn placed_where<'a, C>(
-+    fb: &mut FunctionBuilder<'_>,
-+    ctx: &mut C,
-+    spec: SValue,
-+    at: Placed,
-+    scale: impl FnOnce(&mut FunctionBuilder<'_>, &mut C) -> BResult<Placed> + 'a,
-+) -> BResult<Option<Placed>> {
-+    let kept = placed_parts(at);
-+    let then: ArmFn<'a, C> =
-+        Box::new(move |fb, ctx| Ok(ArmEnd::FallThrough(placed_parts(scale(fb, ctx)?))));
-+    let keep: ArmFn<'a, C> = Box::new(move |_, _| Ok(ArmEnd::FallThrough(kept)));
-+    let Merged(merged) = fb.if_(ctx, spec, then, Some(keep))?;
-+    Ok(match (&merged[..], at.1) {
-+        (&[coord], None) => Some((coord, None)),
-+        (&[coord, dx, dy], Some(_)) => Some((coord, Some((dx, dy)))),
-+        _ => None,
-+    })
-+}
-+
- /// The plane coordinate of `s`, read from the AIR operand as given: the device's sampler, and an
- /// emulation's arithmetic, read a subnormal coordinate as the device does.
- pub(super) fn plane_coord(
-@@ -1958,6 +2036,95 @@ fn extended_value(
- #[cfg(test)]
- mod axis_tests;
- 
-+#[cfg(test)]
-+mod pixel_tests {
-+    use crate::spirv::builder::ModuleBuilder;
-+    use crate::spirv::ir::{BinOp, ExecMode, ExecModel, Inst, MemAccess, Merge, Type};
-+
-+    /// A runtime sampler slot's pixel coordinates are scaled in a branch on its word's test alone:
-+    /// the block that opens the sampling holds no quotient and ends in a selection on the test,
-+    /// one arm divides the coordinate and both gradients by the size, the other hands them back as
-+    /// they are, and the merge takes a phi of each.
-+    #[test]
-+    fn a_runtime_sampler_s_pixel_coordinates_are_scaled_only_where_its_word_states_them() {
-+        let mut b = ModuleBuilder::new();
-+        let void = b.ty(Type::Void).expect("void");
-+        let u = (b.ty(Type::Int {
-+            width: 32,
-+            signed: false,
-+        }))
-+        .expect("u32");
-+        let uvec2 = b.ty(Type::Vector { elem: u, len: 2 }).expect("uvec2");
-+        let mut f = b.function(void).expect("function");
-+        let zero = f.u32_const(0).expect("zero");
-+        let var = f.local_var(u, Some(zero)).expect("the word's variable");
-+        let at = f.var_ptr(var).expect("its pointer");
-+        let word = f.load(at, MemAccess::default()).expect("the word");
-+        let size = f
-+            .composite_construct(uvec2, &[word, word])
-+            .expect("the size");
-+        let one = f.u32_const(1).expect("one");
-+        let one = f.module().const_value(one).expect("one's value");
-+        let spec = f.binary(BinOp::IEqual, word, one).expect("the word's test");
-+        let coord = super::f32_splat(&mut f, 0.5f32.to_bits(), 2).expect("the coordinate");
-+        let dx = super::f32_splat(&mut f, 0.25f32.to_bits(), 2).expect("dx");
-+        let dy = super::f32_splat(&mut f, 0.125f32.to_bits(), 2).expect("dy");
-+        let placed = (coord, Some((dx, dy)));
-+        let scale = |fb: &mut crate::spirv::builder::FunctionBuilder<'_>, _: &mut ()| {
-+            super::scaled(fb, 2, (size, 2), None, super::Centre::None, placed)
-+        };
-+        let merged = super::placed_where(&mut f, &mut (), spec, placed, scale).expect("the site");
-+        assert!(
-+            matches!(merged, Some((_, Some(_)))),
-+            "the coordinate and both gradients merged"
-+        );
-+        f.ret(None).expect("return");
-+        let main = f.finish().expect("finish");
-+        let size = vec![ExecMode::LocalSize { x: 1, y: 1, z: 1 }];
-+        b.entry(ExecModel::GLCompute, main, size).expect("entry");
-+        let m = b.finalize().expect("finalize");
-+        let blocks = m.blocks();
-+        assert_eq!(
-+            blocks.len(),
-+            4,
-+            "the sampling's block, two arms and the merge"
-+        );
-+        let quotients = |i: usize| {
-+            (blocks[i].insts.iter())
-+                .filter(|n| {
-+                    matches!(
-+                        n.inst,
-+                        Inst::Binary {
-+                            op: BinOp::FDiv,
-+                            ..
-+                        }
-+                    )
-+                })
-+                .count()
-+        };
-+        assert_eq!(quotients(0), 0, "the sampling's block divides nothing");
-+        assert!(
-+            matches!(blocks[0].merge, Some(Merge::Selection { .. })),
-+            "the sampling's block opens a selection"
-+        );
-+        let term = format!("{:?}", blocks[0].term);
-+        assert!(
-+            term.contains(&format!("cond: {spec:?}")),
-+            "the selection is on the word's test: {term}"
-+        );
-+        let arms: Vec<usize> = (1..3).map(quotients).collect();
-+        assert!(
-+            arms.contains(&3) && arms.contains(&0),
-+            "one arm divides the coordinate and both gradients, the other nothing: {arms:?}"
-+        );
-+        assert_eq!(
-+            blocks[3].phis.len(),
-+            3,
-+            "a phi each for the coordinate and the gradients"
-+        );
-+    }
-+}
-+
- #[cfg(test)]
- mod tests {
-     use super::{metal_bias_of, BIAS_EXPONENT_MAX, BIAS_EXPONENT_MIN};
-diff --git a/crates/metal2vulkan/src/lower/sampler/mod.rs b/crates/metal2vulkan/src/lower/sampler/mod.rs
-index 38ec252720cf83e13c60677e59321ea0a96f1351..04407245e22d9d80d478b1e941a1403216a73663 100644
---- a/crates/metal2vulkan/src/lower/sampler/mod.rs
-+++ b/crates/metal2vulkan/src/lower/sampler/mod.rs
-@@ -854,6 +854,14 @@ impl Sampling {
-                 (Pixel::None, _) => 0,
-                 _ => 48,
-             }
-+            // A runtime sampler slot's pixel coordinates scaled in a branch on its word
-+            // (`emit::pixel_branched`): the merge, the conditional branch, three labels, two
-+            // branches, a phi for the coordinate and each gradient, and the sampled image made
-+            // again in the merge.
-+            + match self.pixel {
-+                Pixel::Spec(_) => 48,
-+                _ => 0,
-+            }
-     }
- }
- 
 diff --git a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
 index 7055658ca2ac35a94f3b33a0e8102efd4fc31115..34c2bc456fa1928bdf943622edcbf32c978724b2 100644
 --- a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
@@ -540,3 +291,22 @@ index 7055658ca2ac35a94f3b33a0e8102efd4fc31115..34c2bc456fa1928bdf943622edcbf32c
      /// A binding's decode, its word's test included, adds four instructions for
      /// `RGB10A8_2P_XR10` at a slot and five at a heap element: the range test's `IEqual` or the
      /// handle's mark test (`BitwiseAnd`, `IEqual`), and `planes_bits`' three. The rest is the
+diff --git a/crates/metal2vulkan/src/tests/engine_sampler.rs b/crates/metal2vulkan/src/tests/engine_sampler.rs
+index 13e5bb6d5d05e2ebca7b06998f9c0cf592c99cc8..8f30065229af417027ba23301b66cfd8e20db75b 100644
+--- a/crates/metal2vulkan/src/tests/engine_sampler.rs
++++ b/crates/metal2vulkan/src/tests/engine_sampler.rs
+@@ -424,9 +424,12 @@ fn a_runtime_samplers_implicit_sample_is_one_sample() {
+         assert_eq!(count(&a, OP_IMAGE_SAMPLE_IMPLICIT_LOD), 1, "{stem}");
+         assert_eq!(count(&a, OP_IMAGE_SAMPLE_EXPLICIT_LOD), 0, "{stem}");
+         assert_eq!(count(&a, OP_IMAGE_GATHER), 0, "{stem}");
++        // The null-descriptor guard where the profile needs one, and the branch on the slot's
++        // word that holds the extended-range decode: one selection and one phi each. The single
++        // implicit sample stays outside both.
+         let guard = usize::from(!p.fields().descriptors.null_descriptor);
+-        assert_eq!(count(&a, OP_SELECTION_MERGE), guard, "{stem}");
+-        assert_eq!(count(&a, OP_PHI), guard, "{stem}");
++        assert_eq!(count(&a, OP_SELECTION_MERGE), guard + 1, "{stem}");
++        assert_eq!(count(&a, OP_PHI), guard + 1, "{stem}");
+         assert_eq!(
+             uncontracted_differences(&a.module.words),
+             (1, 1),
