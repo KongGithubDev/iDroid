@@ -41,6 +41,7 @@ Blend-extended-range-targets-through-coherent-tile-i.patch
 Runtime-cache-Vulkan-format-features-per-device.patch
 Without-raster-order-restart-before-a-split-fetch-dr.patch
 Wait-for-GPU-submissions-via-SYNC_FD-eventfd-on-Linu.patch
+Runtime-expose-writable-vertex-fragment-buffer-slot-.patch
 Runtime-name-the-pipelines-a-traced-pass-binds-and-k.patch
 Translator-a-two-plane-sample-takes-Metal-s-nearest-.patch
 Translator-a-slot-s-extended-range-decode-runs-only-.patch
